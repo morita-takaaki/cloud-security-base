@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/tls"
 	"database/sql"
@@ -228,21 +229,38 @@ func (s *Server) init() error {
 	return e
 }
 func setupAdmin(db *sql.DB) error {
-	var count int
-	_ = db.QueryRow(`SELECT count(*) FROM users WHERE role='admin'`).Scan(&count)
-	if count > 0 {
-		return errors.New("管理者は登録済みです。既存の管理者を使用してください")
-	}
 	p := os.Getenv("ADMIN_PASSWORD")
+	if p == "" {
+		fmt.Print("管理者 admin1 のパスワードを入力してください（12～72バイト）: ")
+		line, e := bufio.NewReader(os.Stdin).ReadString('\n')
+		if e != nil && e != io.EOF {
+			return fmt.Errorf("パスワードを読み取れませんでした: %w", e)
+		}
+		p = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	}
 	if len(p) < 12 || len(p) > 72 {
-		return errors.New("環境変数 ADMIN_PASSWORD に12～72文字のパスワードを設定してください")
+		return errors.New("パスワードは12～72バイトで入力してください")
 	}
 	h, e := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
 	if e != nil {
 		return e
 	}
-	_, e = db.Exec(`INSERT INTO users(username,password_hash,role) VALUES('admin1',?,'admin')`, string(h))
-	return e
+	result, e := db.Exec(`
+		INSERT INTO users(username,password_hash,role) VALUES('admin1',?,'admin')
+		ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash
+		WHERE users.role='admin'
+	`, string(h))
+	if e != nil {
+		return e
+	}
+	changed, e := result.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if changed == 0 {
+		return errors.New("admin1 は一般ユーザーとして登録済みです")
+	}
+	return nil
 }
 func main() {
 	if e := os.MkdirAll("data", 0700); e != nil {
@@ -262,7 +280,7 @@ func main() {
 		if e = setupAdmin(db); e != nil {
 			log.Fatal(e)
 		}
-		fmt.Println("管理者 admin1 を作成しました")
+		fmt.Println("管理者 admin1 のパスワードを設定しました")
 		return
 	}
 	mux := http.NewServeMux()
